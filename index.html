@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Объекты Автодорожного округа — учёт и выгрузка</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231d5bd8'/%3E%3Cpath d='M5 9l1.2-4h11.6L19 9M4 9h16l-1 11H5L4 9z' fill='none' stroke='white' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
 :root{
   --bg:#eef1f6; --card:#ffffff; --pri:#1d5bd8; --pri-d:#1747b8; --pri-bg:#e8efff;
@@ -229,6 +230,35 @@ details.help .body b{color:var(--ink)}
 .kbd{background:#f2f5fa;border:1px solid var(--line);border-radius:6px;padding:1px 6px;
   font-size:12.5px;font-family:monospace}
 
+/* шапка: индикатор синхронизации */
+.hrow{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.syncpill{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.16);
+  border:1px solid rgba(255,255,255,.38);color:#fff;border-radius:999px;
+  padding:5px 11px;font-size:11.5px;font-weight:600;flex:none;margin-top:3px}
+.syncpill.err{background:rgba(217,45,32,.42)}
+.syncpill.busy svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* тост с кнопкой действия */
+.toast.act{display:flex;align-items:center;gap:14px;max-width:88vw}
+.toast.act button{background:#fff;color:var(--pri);border:none;border-radius:8px;
+  padding:6px 12px;font-size:13px;font-weight:700;flex:none}
+
+/* карточки: ссылки, бейдж «вы добавили» */
+a.tag{color:var(--pri);font-weight:600;text-decoration:none}
+.tag.mine{background:var(--pri-bg);color:var(--pri);border:1px solid #bcd0ff;font-weight:600}
+.mapbtn{flex:none;border:none;background:none;color:var(--pri);padding:2px;margin:-2px 0 0 2px;
+  display:inline-flex;cursor:pointer}
+
+/* панель синхронизации */
+.sync-code{display:flex;gap:8px;align-items:stretch;margin:10px 0 8px}
+.sync-code b{flex:1;text-align:center;font-size:25px;letter-spacing:.14em;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:#f5f8ff;border:1px dashed #bcd0ff;border-radius:12px;padding:10px 6px;color:var(--pri)}
+.statline{font-size:13px;color:var(--mut);display:flex;align-items:center;gap:7px;margin:2px 0 10px}
+.statline .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.statline.err .dot{background:var(--danger)}
+
 /* тост */
 .toast{position:fixed;left:12px;bottom:calc(92px + env(safe-area-inset-bottom,0px));
   background:#101828;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;
@@ -238,9 +268,12 @@ details.help .body b{color:var(--ink)}
 </head>
 <body>
 <header class="top">
-  <div class="wrap">
-    <h1>Объекты Автодорожного округа</h1>
-    <div class="sub">Торговля · ТЦ · Общепит · Услуги — учёт и выгрузка для 1-ТОРГ(МО)</div>
+  <div class="wrap hrow">
+    <div>
+      <h1>Объекты Автодорожного округа</h1>
+      <div class="sub">Торговля · ТЦ · Общепит · Услуги — учёт и выгрузка для 1-ТОРГ(МО)</div>
+    </div>
+    <button class="syncpill" id="syncpill" hidden aria-label="Синхронизация"></button>
   </div>
 </header>
 <main>
@@ -601,14 +634,18 @@ details.help .body b{color:var(--ink)}
 </script>
 <script>
 'use strict';
-/* ============ Приложение «Объекты Автодорожного округа», v2 ============ */
-/* Данные: localStorage браузера (ключ прежний — правки v1 сохраняются).
- * Исходные данные — таблицы 12.2024, вшиты в файл (seed-data). */
+/* ====== Приложение «Объекты Автодорожного округа», v3 ====== */
+/* Данные: localStorage браузера (ключ прежний — правки v1/v2 сохраняются).
+ * Исходные данные — таблицы 12.2024, вшиты в файл (seed-data).
+ * v3: облачная синхронизация между устройствами (textdb.dev) — строки
+ * получают стабильные ID, изменения сливаются по-строчно, удаления
+ * учитываются; плюс мелкие удобства (отмена удаления, фильтры и пр.). */
 
 var SEED = JSON.parse(document.getElementById('seed-data').textContent);
 var LS_KEY = 'avtodor_objects_v1';
 var UI_KEY = 'avtodor_ui_v1';
 var INTRO_KEY = 'avtodor_intro_v1';
+var SYNC_KEY = 'avtodor_sync_v1';
 var TIDS = ['torg', 'tc', 'pit', 'usl'];
 
 /* ---------- иконки (SVG) ---------- */
@@ -629,7 +666,11 @@ function I(name, size) {
     doc: '<path d="M6 3h9l4 4v14H6V3z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
     warn: '<path d="M12 4l9.5 16.5h-19L12 4z"/><path d="M12 10v4.5M12 17.6v.4"/>',
     chev: '<path d="M9 6l6 6-6 6"/>',
-    check: '<path d="M4 12.5l5 5L20 6.5"/>'
+    check: '<path d="M4 12.5l5 5L20 6.5"/>',
+    cloud: '<path d="M7 18a4 4 0 0 1-.6-7.96A6 6 0 0 1 18.3 9.1 3.5 3.5 0 0 1 17.5 16H7z"/>',
+    synci: '<path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/>',
+    cloudoff: '<path d="M7 18a4 4 0 0 1-.6-7.96A6 6 0 0 1 18.3 9.1 3.5 3.5 0 0 1 17.5 16H7z"/><path d="M3 3l18 18"/>',
+    ext: '<path d="M7 17L17 7M9 7h8v8"/>'
   }[name] || '';
   return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
 }
@@ -814,21 +855,25 @@ function loadState() {
     var raw = localStorage.getItem(LS_KEY);
     if (raw) {
       var d = JSON.parse(raw);
-      if (d && d.v === 1 && TIDS.every(function (k) { return Array.isArray(d.rows[k]); })) return d;
+      if (d && d.rows && TIDS.every(function (k) { return Array.isArray(d.rows[k]); })) {
+        if (d.v === 2 && d.meta && d.meta.ids) return d;
+        return migrateState(d); /* v1 -> v2: присвоим строкам стабильные ID */
+      }
     }
   } catch (e) { }
   return null;
 }
-var state = loadState() || { v: 1, savedAt: null, rows: seedRows() };
+var state = loadState() || migrateState({ v: 1, savedAt: null, rows: seedRows() });
 function persist() {
   state.savedAt = Date.now();
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
   catch (e) { toast('Не удалось сохранить в память браузера'); }
+  schedulePush();
 }
 function saveUi() {
   try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) { }
 }
-var ui = { tab: 'torg', q: { torg: '', tc: '', pit: '', usl: '' }, incomplete: {}, sort: {} };
+var ui = { tab: 'torg', q: { torg: '', tc: '', pit: '', usl: '' }, incomplete: {}, noinn: {}, mine: {}, sort: {} };
 try {
   var savedUi = JSON.parse(localStorage.getItem(UI_KEY) || 'null');
   if (savedUi) ui = Object.assign(ui, savedUi);
@@ -842,14 +887,38 @@ function esc(s) {
 }
 function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim(); }
 function num(v) { var n = parseFloat(String(v == null ? '' : v).replace(',', '.', ' ').replace(' ', '')); return isNaN(n) ? null : n; }
-function toast(msg) {
+function toast(msg, opts) {
+  opts = opts || {};
   var el = document.getElementById('toast');
-  el.textContent = msg;
+  el.classList.toggle('act', !!opts.action);
+  el.innerHTML = esc(msg) +
+    (opts.action ? '<button type="button" id="toast-act">' + esc(opts.action) + '</button>' : '');
+  var act = document.getElementById('toast-act');
+  if (act) act.addEventListener('click', function () {
+    clearTimeout(toast._t);
+    el.classList.remove('show');
+    if (opts.fn) opts.fn();
+  });
   el.classList.add('show');
   clearTimeout(toast._t);
-  toast._t = setTimeout(function () { el.classList.remove('show'); }, 2800);
+  toast._t = setTimeout(function () { el.classList.remove('show'); }, opts.ms || 2800);
 }
 function isEmailVal(s) { return String(s || '').indexOf('@') >= 0; }
+function fmtN(n) {
+  if (n == null || isNaN(n)) return String(n == null ? '' : n);
+  var s = String(Math.round(n * 100) / 100);
+  var m = /^(-?\d+)(\.\d+)?$/.exec(s);
+  if (!m) return s;
+  return m[1].replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0') + (m[2] ? m[2].replace('.', ',') : '');
+}
+function phoneHref(p) {
+  var d = String(p).replace(/[^\d+]/g, '');
+  if (d.indexOf('+') > 0) d = d.replace(/\+/g, '');
+  if (d.length === 11 && d.charAt(0) === '8') d = '+7' + d.slice(1);
+  else if (d.length === 11 && d.charAt(0) === '7') d = '+' + d;
+  else if (d.length === 10) d = '+7' + d;
+  return d;
+}
 function shortOkved(v) {
   var m = /^(\d{2}(?:\.\d+)*)/.exec(String(v == null ? '' : v).trim());
   return m ? m[1] : '';
@@ -927,27 +996,55 @@ function renderTableTab(tid) {
   var cfg = T[tid];
   var st = tableStats(tid);
   var q = ui.q[tid] || '';
-  var incOnly = !!ui.incomplete[tid];
+  var incOnly = !!(ui.incomplete && ui.incomplete[tid]);
+  var noinn = !!(ui.noinn && ui.noinn[tid]);
+  var mineOnly = !!(ui.mine && ui.mine[tid]);
   var sort = ui.sort[tid] || 'order';
   var view = document.getElementById('view-' + tid);
   var searchFocused = !!(document.activeElement && document.activeElement.id === 'q');
+  var ids = (state.meta && state.meta.ids && state.meta.ids[tid]) || [];
+  var mts = (state.meta && state.meta.mt && state.meta.mt[tid]) || [];
+  var mineCount = ids.filter(function (id) { return String(id).charAt(0) !== 's'; }).length;
 
-  var list = state.rows[tid].map(function (row, i) { return { i: i, r: row }; });
+  var list = state.rows[tid].map(function (row, i) { return { i: i, r: row, id: ids[i] }; });
   if (q) list = list.filter(function (o) {
-    var hay = norm([o.r[6], o.r[1], o.r[7], o.r[12], o.r[9]].join(' '));
+    var hay = norm([o.r[6], o.r[1], o.r[7], o.r[12], o.r[9], o.r[3], o.r[cfg.okvedCol], o.r[cfg.emailCol]].join(' '));
     return hay.indexOf(norm(q)) >= 0;
   });
   if (incOnly) list = list.filter(function (o) {
     return cfg.incomplete.some(function (c) { return !String(o.r[c] == null ? '' : o.r[c]).trim(); });
   });
+  if (noinn) list = list.filter(function (o) { return !String(o.r[3] == null ? '' : o.r[3]).trim(); });
+  if (mineOnly) list = list.filter(function (o) { return o.id ? String(o.id).charAt(0) !== 's' : false; });
   if (sort === 'az') list = list.slice().sort(function (a, b) {
     return String(a.r[6] || '').localeCompare(String(b.r[6] || ''), 'ru');
   });
+  else if (sort === 'new') list = list.slice().sort(function (a, b) {
+    return (mts[b.i] || 0) - (mts[a.i] || 0); /* стабильная сортировка сохранит порядок старых */
+  });
+
+  var foundElse = '';
+  if (q) {
+    var nq = norm(q);
+    var parts = TIDS.filter(function (t2) { return t2 !== tid; }).map(function (t2) {
+      var c2 = T[t2];
+      var cnt = state.rows[t2].filter(function (r) {
+        return norm([r[6], r[1], r[7], r[12], r[9], r[3], r[c2.okvedCol], r[c2.emailCol]].join(' ')).indexOf(nq) >= 0;
+      }).length;
+      return cnt ? { t: t2, n: cnt } : null;
+    }).filter(Boolean);
+    if (parts.length) foundElse = '<div class="chips" style="margin-top:-4px">' +
+      '<span class="chip" style="border-style:dashed;color:#98a2b3">Есть и в других таблицах:</span>' +
+      parts.map(function (p) {
+        return '<button class="chip" data-goto="' + p.t + '">' + esc(T[p.t].tab) + ': ' + p.n + '</button>';
+      }).join('') + '</div>';
+  }
 
   var chipsHtml = '' +
     '<span class="chip">Объектов: <b>' + list.length + '</b> из ' + st.n + '</span>' +
-    (cfg.areaCol !== null ? '<span class="chip">Площадь: <b>' + st.area + ' м²</b></span>' : '') +
-    (st.noInn ? '<span class="chip">Без ИНН: <b>' + st.noInn + '</b></span>' : '') +
+    (cfg.areaCol !== null ? '<span class="chip">Площадь: <b>' + fmtN(st.area) + ' м²</b></span>' : '') +
+    (st.noInn ? '<button class="chip ' + (noinn ? 'on' : 'warn') + '" id="noinn-chip">Без ИНН: ' + st.noInn + '</button>' : '') +
+    (mineCount ? '<button class="chip ' + (mineOnly ? 'on' : '') + '" id="mine-chip">Вы добавили: ' + mineCount + '</button>' : '') +
     (st.inc ? '<button class="chip ' + (incOnly ? 'on' : 'warn') + '" id="inc-chip">С пропусками: ' + st.inc + '</button>' : '');
 
   var cards = list.map(function (o) { return cardHtml(tid, cfg, o); }).join('');
@@ -955,10 +1052,11 @@ function renderTableTab(tid) {
     '<div class="wrap">' +
     introHtml() +
     '<div class="searchbar">' +
-    '<input type="search" id="q" placeholder="Поиск: название, адрес, ИП, телефон…" value="' + esc(q) + '">' +
-    '<button class="iconbtn ' + (sort === 'az' ? 'on' : '') + '" id="sortbtn" title="Сортировка">' + I('sort', 20) + '</button>' +
+    '<input type="search" id="q" placeholder="Поиск: название, адрес, ИНН, ОКВЭД, телефон…" value="' + esc(q) + '">' +
+    '<button class="iconbtn ' + (sort !== 'order' ? 'on' : '') + '" id="sortbtn" title="Сортировка">' + I('sort', 20) + '</button>' +
     '</div>' +
     '<div class="chips">' + chipsHtml + '</div>' +
+    foundElse +
     (cards || '<div class="empty">Ничего не найдено.<br>Добавьте объект кнопкой «+».</div>') +
     '</div>';
 
@@ -974,11 +1072,43 @@ function renderTableTab(tid) {
     debounce = setTimeout(function () { ui.q[tid] = qEl.value; saveUi(); renderTableTab(tid); qEl.focus(); }, 260);
   });
   view.querySelector('#sortbtn').addEventListener('click', function () {
-    ui.sort[tid] = sort === 'order' ? 'az' : 'order'; saveUi(); renderTableTab(tid);
+    openSheet({
+      title: 'Сортировка: ' + cfg.tab,
+      options: [
+        { v: 'order', t: 'Как в таблице 12.2024', d: 'исходный порядок строк' },
+        { v: 'az', t: 'По алфавиту', d: 'по названию объекта, от А до Я' },
+        { v: 'new', t: 'Сначала ваши', d: 'добавленные и изменённые вами — самые свежие сверху' }
+      ],
+      value: sort,
+      onPick: function (v) { ui.sort[tid] = v; saveUi(); renderTableTab(tid); }
+    });
   });
   var incEl = view.querySelector('#inc-chip');
   if (incEl) incEl.addEventListener('click', function () {
     ui.incomplete[tid] = !incOnly; saveUi(); renderTableTab(tid);
+  });
+  var noinnEl = view.querySelector('#noinn-chip');
+  if (noinnEl) noinnEl.addEventListener('click', function () {
+    ui.noinn[tid] = !noinn; saveUi(); renderTableTab(tid);
+  });
+  var mineEl = view.querySelector('#mine-chip');
+  if (mineEl) mineEl.addEventListener('click', function () {
+    ui.mine[tid] = !mineOnly; saveUi(); renderTableTab(tid);
+  });
+  Array.prototype.forEach.call(view.querySelectorAll('[data-goto]'), function (b) {
+    b.addEventListener('click', function () {
+      var t2 = b.getAttribute('data-goto');
+      ui.q[t2] = q; saveUi(); switchTab(t2);
+    });
+  });
+  Array.prototype.forEach.call(view.querySelectorAll('.mapbtn'), function (b) {
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      window.open('https://yandex.ru/maps/?text=' + encodeURIComponent('Якутск, ' + b.getAttribute('data-map')), '_blank', 'noopener');
+    });
+  });
+  Array.prototype.forEach.call(view.querySelectorAll('a.tel'), function (a) {
+    a.addEventListener('click', function (e) { e.stopPropagation(); });
   });
   if (searchFocused) {
     var nq = view.querySelector('#q');
@@ -1007,10 +1137,14 @@ function cardHtml(tid, cfg, o) {
     : String(r[cfg.okvedCol] == null ? '' : r[cfg.okvedCol]).trim();
   var okvCode = shortOkved(okvRaw);
   if (okvCode) chips += '<span class="tag okv" title="' + esc(okvRaw) + '">ОКВЭД ' + esc(okvCode) + '</span>';
+  var phone = String(r[9] == null ? '' : r[9]).trim() || String(r[8] == null ? '' : r[8]).trim();
+  if (phone) chips += '<a class="tag tel" href="tel:' + esc(phoneHref(phone)) + '" title="Позвонить">' + esc(phone) + '</a>';
+  if (o.id && String(o.id).charAt(0) !== 's') chips = '<span class="tag mine">вы добавили</span>' + chips;
   return '<div class="card" data-i="' + o.i + '">' +
     '<div class="c-name">' + (name ? esc(name) : '<span style="color:#98a2b3">Без названия</span>') + '</div>' +
     (sub ? '<div class="c-sub">' + esc(sub) + '</div>' : '') +
-    (addr ? '<div class="c-addr">' + I('pin', 14) + '<span>' + esc(addr) + '</span></div>' : '') +
+    (addr ? '<div class="c-addr">' + I('pin', 14) + '<span>' + esc(addr) + '</span>' +
+      '<button type="button" class="mapbtn" data-map="' + esc(addr) + '" title="Показать на карте Яндекса" aria-label="Показать на карте">' + I('ext', 14) + '</button></div>' : '') +
     (chips ? '<div class="c-chips">' + chips + '</div>' : '') +
     '</div>';
 }
@@ -1074,7 +1208,7 @@ function openSheet(o) {
     });
   }
   var fin = document.getElementById('sh-free-in');
-  document.getElementById('sh-free-ok').addEventListener('click', function () {
+  if (fin) document.getElementById('sh-free-ok').addEventListener('click', function () {
     var v = fin.value.trim();
     if (!v) { fin.focus(); return; }
     closeSheet(); o.onPick(v);
@@ -1205,7 +1339,8 @@ function nextNum(tid) {
 
 function openForm(tid, idx, copyMode) {
   var cfg = T[tid];
-  F = { tid: tid, idx: (idx === null || idx === undefined || copyMode) ? null : idx, row: [], okved: '', email: '' };
+  F = { tid: tid, idx: (idx === null || idx === undefined || copyMode) ? null : idx, row: [], okved: '', email: '',
+    id: (!copyMode && idx !== null && idx !== undefined && state.meta.ids[tid] && state.meta.ids[tid][idx]) || null };
   var row;
   if (idx === null || idx === undefined) {
     row = new Array(cfg.ncols).fill('');
@@ -1368,6 +1503,11 @@ function openForm(tid, idx, copyMode) {
 function closeForm() {
   document.getElementById('modal').classList.remove('open');
   document.body.style.overflow = '';
+  if (SYNC_DIRTY) {
+    SYNC_DIRTY = false;
+    renderTabbar();
+    if (ui.tab !== 'data') renderTableTab(ui.tab);
+  }
 }
 function saveForm() {
   if (!F) return;
@@ -1397,24 +1537,52 @@ function saveForm() {
   });
 
   var wasNew = F.idx === null;
-  if (wasNew) state.rows[F.tid].push(row);
-  else state.rows[F.tid][F.idx] = row;
-  persist();
   var tid = F.tid;
+  var at = F.id ? state.meta.ids[tid].indexOf(F.id) : -1; /* индекс мог сместиться после синхронизации */
+  if (at < 0) {
+    state.rows[tid].push(row);
+    state.meta.ids[tid].push(newRowId());
+    state.meta.mt[tid].push(Date.now());
+    wasNew = true;
+  } else {
+    state.rows[tid][at] = row;
+    state.meta.mt[tid][at] = Date.now();
+    wasNew = false;
+  }
+  persist();
   closeForm();
   switchTab(tid);
   toast(wasNew ? 'Объект добавлен в таблицу «' + cfg.tab + '»' : 'Изменения сохранены');
 }
 function deleteCurrent() {
   if (!F || F.idx === null) return;
-  var name = String(state.rows[F.tid][F.idx][6] || 'объекта');
-  if (!confirm('Удалить «' + name + '» из списка ' + T[F.tid].tab + '?')) return;
-  state.rows[F.tid].splice(F.idx, 1);
-  persist();
   var tid = F.tid;
+  var idx = F.id ? state.meta.ids[tid].indexOf(F.id) : F.idx;
+  if (idx < 0) { closeForm(); toast('Объект уже удалён — возможно, с другого устройства'); return; }
+  var row = state.rows[tid][idx];
+  var name = String(row[6] || 'объекта');
+  if (!confirm('Удалить «' + name + '» из списка ' + T[tid].tab + '?')) return;
+  var id = state.meta.ids[tid][idx] || newRowId();
+  state.rows[tid].splice(idx, 1);
+  state.meta.ids[tid].splice(idx, 1);
+  state.meta.mt[tid].splice(idx, 1);
+  if (!state.meta.del[tid]) state.meta.del[tid] = {};
+  state.meta.del[tid][id] = Date.now();
+  persist();
   closeForm();
   switchTab(tid);
-  toast('Удалено');
+  toast('Удалено: «' + name + '»', {
+    action: 'Восстановить', ms: 6000,
+    fn: function () {
+      var at = Math.min(idx, state.rows[tid].length);
+      state.rows[tid].splice(at, 0, row);
+      state.meta.ids[tid].splice(at, 0, id);
+      state.meta.mt[tid].splice(at, 0, Date.now());
+      delete state.meta.del[tid][id];
+      persist(); switchTab(tid);
+      toast('Объект восстановлен');
+    }
+  });
 }
 
 /* ---------- экспорт в Excel ---------- */
@@ -1543,6 +1711,7 @@ function importJSON(file) {
           return row;
         });
       });
+      state.meta = migrateState({ v: 1, savedAt: Date.now(), rows: state.rows }).meta;
       persist(); switchTab(ui.tab);
       toast('Данные восстановлены: ' + cnt + ' объектов');
     } catch (e) {
@@ -1553,8 +1722,11 @@ function importJSON(file) {
 }
 function resetAll() {
   if (!confirm('Сбросить все изменения и вернуть исходные данные из таблиц 12.2024?')) return;
-  if (!confirm('Точно? Текущие правки и добавленные объекты будут удалены.')) return;
-  state = { v: 1, savedAt: null, rows: seedRows() };
+  var note = 'Точно? Текущие правки и добавленные объекты будут удалены.';
+  if (SYNC_SET.on) note += '\n\nВнимание: синхронизация включена — сброс уйдёт и на другие устройства.';
+  if (!confirm(note)) return;
+  state = migrateState({ v: 1, savedAt: null, rows: seedRows() });
+  if (SYNC_SET.on) { SYNC_SET.wipe = Date.now(); saveSyncSet(); } /* сброс распространится при слиянии */
   persist(); switchTab(ui.tab);
   toast('Данные сброшены к исходным таблицам 12.2024');
 }
@@ -1577,8 +1749,12 @@ function renderDataTab() {
     '<button class="btn btn-pri" style="width:100%" id="x-all">' + I('download', 18) + 'Скачать все 4 файла</button>' +
     '</div>' +
 
+    '<div class="panel" id="syncpanel"><h2>Синхронизация между устройствами</h2>' +
+    syncPanelHtml() +
+    '</div>' +
+
     '<div class="panel"><h2>Резервная копия данных</h2>' +
-    '<p class="note">Данные хранятся в памяти браузера на этом устройстве. Для переноса на другой телефон или подстраховки скачивайте копию в JSON.</p>' +
+    '<p class="note">Данные хранятся в этом браузере' + (SYNC_SET.on ? ', а при включённой синхронизации — ещё и в облаке' : '') + '. JSON-копия — подстраховка на случай потери кода синхронизации.</p>' +
     '<button class="btn btn-ghost btn-sm" style="width:100%;margin-bottom:8px" id="b-exp">' + I('doc', 18) + 'Скачать копию (JSON)</button>' +
     '<button class="btn btn-ghost btn-sm" style="width:100%;margin-bottom:8px" id="b-imp">Восстановить из копии…</button>' +
     '<button class="btn btn-danger btn-sm" style="width:100%" id="b-reset">Сбросить к данным 12.2024</button>' +
@@ -1592,7 +1768,8 @@ function renderDataTab() {
     '<li>Коснитесь карточки в списке, чтобы исправить или дозаполнить.</li>' +
     '<li>Чип «С пропусками» показывает объекты, где не заполнено главное (название, адрес, тип).</li>' +
     '<li>Когда всё заполнено — «Выгрузка» → скачайте 4 Excel-файла и отправьте по ЕСЭД.</li>' +
-    '<li>Периодически скачивайте JSON-копию: при очистке данных браузера записи пропадают.</li>' +
+    '<li>Включите <b>синхронизацию</b> (панель выше) — и телефон, и компьютер будут показывать одни и те же данные.</li>' +
+    '<li>Периодически скачивайте JSON-копию — подстраховка от очистки данных браузера и потери кода.</li>' +
     '</ol></div></details>' +
 
     '<details class="help"><summary>Что означают термины в таблицах</summary><div class="body">' +
@@ -1612,7 +1789,7 @@ function renderDataTab() {
     '<li>Нажмите <b>Add file → Upload files</b>, загрузите <span class="kbd">index.html</span> из этого приложения и <b>Commit changes</b>.</li>' +
     '<li><b>Settings → Pages</b> → Source: <span class="kbd">Deploy from a branch</span> → Branch: <span class="kbd">main</span>, папка <span class="kbd">/ (root)</span> → <b>Save</b>.</li>' +
     '<li>Через 1–2 минуты сайт доступен по адресу <span class="kbd">https://логин.github.io/torg-avtodorozhny/</span>. Откройте с телефона и добавьте на главный экран.</li>' +
-    '</ol>Сайт полностью автономен (один файл), работает и без интернета после открытия.</div></details>' +
+    '</ol>Сайт полностью автономен (один файл), работает и без интернета после открытия. Синхронизация между устройствами работает на GitHub Pages из коробки — просто включите её на каждом устройстве одним кодом.</div></details>' +
 
     '<details class="help"><summary>Обновление сайта (новые исходные данные)</summary><div class="body">' +
     'Если в файл <span class="kbd">index.html</span> вшиты обновлённые исходные таблицы, просто замените его в репозитории — <b>ваши введённые данные не пропадут</b>: они хранятся отдельно в браузере. Чтобы вернуться к новым исходным данным, нажмите «Сбросить к данным 12.2024».</div></details>' +
@@ -1627,6 +1804,382 @@ function renderDataTab() {
   view.querySelector('#b-exp').addEventListener('click', exportJSON);
   view.querySelector('#b-imp').addEventListener('click', function () { document.getElementById('fileimp').click(); });
   view.querySelector('#b-reset').addEventListener('click', resetAll);
+  var sOn = view.querySelector('#s-on');
+  if (sOn) sOn.addEventListener('click', function () { syncEnable(); });
+  var sJoin = view.querySelector('#s-join');
+  if (sJoin) sJoin.addEventListener('click', function () {
+    openSheet({
+      title: 'Подключение по коду',
+      free: 'код вида ABCD EFGH',
+      options: [],
+      onPick: function (v) { syncEnable(v); }
+    });
+  });
+  var sCopy = view.querySelector('#s-copy');
+  if (sCopy) sCopy.addEventListener('click', function () {
+    var code = SYNC_SET.code.slice(0, 4) + ' ' + SYNC_SET.code.slice(4);
+    function done() { toast('Код скопирован — введите его на другом устройстве'); }
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = code; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (e) { }
+      ta.remove();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(done, function () { fallback(); done(); });
+    } else { fallback(); done(); }
+  });
+  var sNow = view.querySelector('#s-now');
+  if (sNow) sNow.addEventListener('click', syncNow);
+  var sOff = view.querySelector('#s-off');
+  if (sOff) sOff.addEventListener('click', syncDisable);
+}
+
+/* ================== СИНХРОНИЗАЦИЯ МЕЖДУ УСТРОЙСТВАМИ ================== *
+ * Облако: textdb.dev — открытое хранилище «ключ-значение» без регистрации.
+ * Код синхронизации — имя ключа (и пароль). Храним два ключа:
+ *   avtdr-<код>    — сами данные {v, savedAt, rows, meta, wipe}
+ *   avtdr-<код>-r  — крошечная «версия» {rev}, опрашивается каждые 5 секунд.
+ * Каждая строка таблицы имеет стабильный ID: s<№> для строк из таблиц 12.2024,
+ * h<хэш> для добавленных до синхронизации, n<...> для новых. Это позволяет
+ * сливать изменения с разных устройств построчно, не теряя данные. */
+
+var SYNC_SET = loadSyncSet();
+var SYNC_BUSY = false, SYNC_ERR = 0, SYNC_DIRTY = false, SYNC_TIMER = null, PUSH_TIMER = null;
+var POLL_MS = 5000, POLL_HIDDEN_MS = 30000;
+
+/* ---------- настройки синхронизации ---------- */
+function loadSyncSet() {
+  try {
+    var d = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null');
+    if (d && d.on && d.code) {
+      return { on: true, code: normCode(d.code), rev: d.rev || '', lastOk: d.lastOk || 0, wipe: d.wipe || 0 };
+    }
+  } catch (e) { }
+  return { on: false, wipe: 0 };
+}
+function saveSyncSet() {
+  try { localStorage.setItem(SYNC_KEY, JSON.stringify(SYNC_SET)); } catch (e) { }
+}
+function normCode(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+function genCode() {
+  var abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  function part() {
+    var s = '';
+    for (var i = 0; i < 4; i++) s += abc.charAt(Math.floor(Math.random() * abc.length));
+    return s;
+  }
+  return part() + part();
+}
+
+/* ---------- транспорт (textdb.dev) ---------- */
+function syncKeys() {
+  var base = 'avtdr-' + SYNC_SET.code.toLowerCase();
+  return { doc: 'https://textdb.dev/api/data/' + base, rev: 'https://textdb.dev/api/data/' + base + '-r' };
+}
+function escForm(s) { return String(s).replace(/%/g, '%25').replace(/&/g, '%26').replace(/\+/g, '%2B'); }
+function cloudGet(url) {
+  return fetch(url, { cache: 'no-store' }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.text();
+  }).then(function (t) {
+    t = String(t || '');
+    if (t.indexOf('data=') === 0) t = t.slice(5);
+    return t ? JSON.parse(t) : null;
+  });
+}
+function cloudPut(url, obj) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, /* без charset — иначе CORS-preflight */
+    body: 'data=' + escForm(JSON.stringify(obj))
+  }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  });
+}
+
+/* ---------- стабильные ID строк и миграция v1 -> v2 ---------- */
+function cellStr(v) { return v == null ? '' : String(v).trim(); }
+function rowEq(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) if (cellStr(a[i]) !== cellStr(b[i])) return false;
+  return true;
+}
+function hashStr(s) {
+  var h1 = 0x811c9dc5, h2 = 5381;
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = (Math.imul(h2, 33) + c) >>> 0;
+  }
+  return h1.toString(36) + h2.toString(36);
+}
+function rowHash(row) { return hashStr(JSON.stringify(row.map(cellStr))); }
+function newRowId() {
+  return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+function migrateTable(rows, seed, savedAt) {
+  var ids = [], mt = [], del = {}, ptr = 0;
+  rows.forEach(function (row) {
+    if (ptr < seed.length) {
+      if (rowEq(row, seed[ptr])) { ids.push('s' + ptr); mt.push(0); ptr++; return; }
+      /* строка не совпала: возможно, часть исходных строк удалена — ищем совпадение дальше */
+      var la = 1;
+      while (la <= 4 && ptr + la < seed.length && !rowEq(row, seed[ptr + la])) la++;
+      if (ptr + la < seed.length && rowEq(row, seed[ptr + la])) {
+        for (var k = ptr; k < ptr + la; k++) del['s' + k] = savedAt || 1;
+        ids.push('s' + (ptr + la)); mt.push(0); ptr = ptr + la + 1; return;
+      }
+      /* иначе считаем строку изменённой исходной */
+      ids.push('s' + ptr); mt.push(savedAt || 0); ptr++; return;
+    }
+    ids.push('h' + rowHash(row)); /* добавлена до синхронизации — ID по содержимому */
+    mt.push(savedAt || 0);
+  });
+  return { ids: ids, mt: mt, del: del };
+}
+function migrateState(st) {
+  var meta = { ids: {}, mt: {}, del: {} };
+  TIDS.forEach(function (k) {
+    var m = migrateTable(st.rows[k], SEED.tables[k].rows, st.savedAt || 0);
+    meta.ids[k] = m.ids; meta.mt[k] = m.mt; meta.del[k] = m.del;
+  });
+  return { v: 2, savedAt: st.savedAt || null, rows: st.rows, meta: meta };
+}
+
+/* ---------- слияние локального и облачного состояния ---------- */
+function rowsOf(st, tid) {
+  var ids = (st.meta && st.meta.ids && st.meta.ids[tid]) || null;
+  var mt = (st.meta && st.meta.mt && st.meta.mt[tid]) || null;
+  if (!ids || ids.length !== st.rows[tid].length) {
+    /* meta повреждена или отсутствует — пересчитаем детерминированно по seed */
+    var mm = migrateTable(st.rows[tid], SEED.tables[tid].rows, st.savedAt || 0);
+    ids = mm.ids; mt = mm.mt;
+  }
+  return st.rows[tid].map(function (row, i) {
+    return { id: ids[i] || ('h' + rowHash(row)), row: row, mt: (mt[i] || 0) };
+  });
+}
+function normalizeRemote(doc) {
+  if (doc && doc.v === 2 && doc.meta && doc.meta.ids) return doc;
+  return migrateState({ v: 1, savedAt: (doc && doc.savedAt) || 0, rows: (doc && doc.rows) || seedRows() });
+}
+function mergeState(local, remote) {
+  var wipe = remote.wipe || 0;
+  var out = { v: 2, rows: {}, meta: { ids: {}, mt: {}, del: {} } };
+  var changed = false, localAhead = false, addN = 0, chN = 0, rmN = 0;
+  out.savedAt = Math.max(local.savedAt || 0, remote.savedAt || 0) || null;
+  TIDS.forEach(function (tid) {
+    var L = rowsOf(local, tid);
+    if (wipe) {
+      /* глобальный сброс: выживают только изменения новее сброса */
+      var before = L.length;
+      L = L.filter(function (o) { return o.mt > wipe; });
+      if (L.length !== before) { changed = true; rmN += before - L.length; }
+    }
+    var R = rowsOf(remote, tid);
+    var lDel = (local.meta && local.meta.del && local.meta.del[tid]) || {};
+    var rDel = (remote.meta && remote.meta.del && remote.meta.del[tid]) || {};
+    var del = {};
+    Object.keys(lDel).forEach(function (k) { del[k] = Math.max(del[k] || 0, lDel[k]); });
+    Object.keys(rDel).forEach(function (k) { del[k] = Math.max(del[k] || 0, rDel[k]); });
+    var rMap = {}; R.forEach(function (o) { rMap[o.id] = o; });
+    var res = [], seen = {};
+    L.forEach(function (o) {
+      var r = rMap[o.id];
+      if (!r || o.mt > r.mt) localAhead = true;   /* у нас есть то, чего нет в облаке */
+      var pick = (r && r.mt > o.mt) ? r : o;      /* берём более свежую версию строки */
+      if (pick === r) { changed = true; chN++; }
+      seen[o.id] = 1;
+      res.push(pick);
+    });
+    res = res.filter(function (o) {               /* удаление побеждает, если оно свежее */
+      var ts = del[o.id] || 0;
+      if (ts > o.mt) { changed = true; rmN++; return false; }
+      return true;
+    });
+    R.forEach(function (o) {                      /* строки, которых нет локально */
+      if (seen[o.id]) return;
+      var ts = del[o.id] || 0;
+      if (ts && ts >= o.mt) return;               /* уже удалены здесь или в облаке */
+      res.push(o); seen[o.id] = 1; changed = true; addN++;
+    });
+    out.rows[tid] = res.map(function (o) { return o.row; });
+    out.meta.ids[tid] = res.map(function (o) { return o.id; });
+    out.meta.mt[tid] = res.map(function (o) { return o.mt; });
+    out.meta.del[tid] = del;
+  });
+  return { state: out, changed: changed, localAhead: localAhead, addN: addN, chN: chN, rmN: rmN };
+}
+function applyMerged(m, pushAfter) {
+  state = m.state;
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { }
+  if (pushAfter) schedulePush();
+  renderTabbar();
+  var busy = document.getElementById('modal').classList.contains('open') ||
+    document.getElementById('chooser').classList.contains('open');
+  if (busy) SYNC_DIRTY = true;           /* не перерисовываем список под открытой формой */
+  else if (ui.tab !== 'data') renderTableTab(ui.tab);
+  else if (!document.getElementById('sheetwrap').classList.contains('open')) renderDataTab();
+  var bits = [];
+  if (m.addN) bits.push('новых +' + m.addN);
+  if (m.chN) bits.push('изменено ' + m.chN);
+  if (m.rmN) bits.push('удалено ' + m.rmN);
+  if (bits.length) toast('Данные с других устройств: ' + bits.join(', '));
+}
+
+/* ---------- циклы: push (записать) и poll (проверить) ---------- */
+function newRevToken() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+function schedulePush() {
+  if (!SYNC_SET.on) return;
+  clearTimeout(PUSH_TIMER);
+  PUSH_TIMER = setTimeout(pushCycle, 900);
+}
+async function pushCycle() {
+  if (!SYNC_SET.on) return;
+  if (SYNC_BUSY) { schedulePush(); return; }
+  SYNC_BUSY = true; setPill('busy');
+  try {
+    var K = syncKeys();
+    var rv = await cloudGet(K.rev);
+    var rrev = (rv && rv.rev) || '';
+    if (rrev && rrev !== SYNC_SET.rev) {
+      var doc0 = await cloudGet(K.doc);
+      if (doc0 && doc0.rows) {
+        var m0 = mergeState(state, normalizeRemote(doc0));
+        if (m0.changed) applyMerged(m0, false);
+        if (doc0.wipe && doc0.wipe > (SYNC_SET.wipe || 0)) { SYNC_SET.wipe = doc0.wipe; saveSyncSet(); }
+      }
+    }
+    var token = newRevToken();
+    await cloudPut(K.doc, {
+      v: 2, savedAt: state.savedAt, wipe: SYNC_SET.wipe || 0,
+      rows: state.rows, meta: state.meta
+    });
+    await cloudPut(K.rev, { rev: token });
+    SYNC_SET.rev = token; SYNC_SET.lastOk = Date.now(); SYNC_ERR = 0;
+    saveSyncSet(); setPill('ok');
+    setTimeout(pollCycle, 3000); /* страховка от гонки двух одновременных записей */
+  } catch (e) {
+    SYNC_ERR++; setPill('err');
+  } finally {
+    SYNC_BUSY = false;
+  }
+}
+async function pollCycle() {
+  if (!SYNC_SET.on) return;
+  if (SYNC_BUSY) return;
+  SYNC_BUSY = true;
+  try {
+    var K = syncKeys();
+    var rv = await cloudGet(K.rev);
+    var rrev = (rv && rv.rev) || '';
+    if (rrev && rrev !== SYNC_SET.rev) {
+      var doc = await cloudGet(K.doc);
+      if (doc && doc.rows) {
+        var m = mergeState(state, normalizeRemote(doc));
+        if (m.changed) applyMerged(m, m.localAhead);
+        if (doc.wipe && doc.wipe > (SYNC_SET.wipe || 0)) SYNC_SET.wipe = doc.wipe;
+      }
+      SYNC_SET.rev = rrev; SYNC_SET.lastOk = Date.now(); SYNC_ERR = 0;
+      saveSyncSet(); setPill('ok');
+    } else if (!rrev) {
+      schedulePush(); /* ключ версии пуст — восстановим данные в облаке */
+    } else {
+      SYNC_SET.lastOk = Date.now(); SYNC_ERR = 0; setPill('ok');
+    }
+  } catch (e) {
+    SYNC_ERR++; setPill('err');
+  } finally {
+    SYNC_BUSY = false;
+  }
+}
+function syncNow() {
+  if (!SYNC_SET.on) return;
+  if (SYNC_BUSY) { toast('Синхронизация уже идёт — секунду…'); return; }
+  pollCycle().then(function () {
+    if (!SYNC_ERR) toast('Проверено: данные актуальны');
+    else toast('Облако недоступно — попробуйте позже');
+  });
+}
+
+/* ---------- включение / выключение ---------- */
+function syncEnable(existingCode) {
+  var code = existingCode ? normCode(existingCode) : genCode();
+  if (existingCode && (code.length < 6 || code.length > 16)) {
+    toast('Код выглядит неправильно — проверьте ввод');
+    return;
+  }
+  SYNC_SET = { on: true, code: code, rev: '', lastOk: 0, wipe: SYNC_SET.wipe || 0 };
+  saveSyncSet();
+  if (existingCode) {
+    /* подстраховка от опечатки: предупредим, если облако по коду пусто */
+    cloudGet(syncKeys().rev).then(function (rv) {
+      if (!rv || !rv.rev) toast('По этому коду в облаке пока пусто — проверьте код. Если код верный, данные появятся, как только первое устройство их отправит.');
+    }).catch(function () { });
+  }
+  startSync();
+  if (SYNC_BUSY) schedulePush(); else pushCycle();
+  renderDataTab();
+  toast(existingCode ? 'Подключаюсь к облаку — данные объединятся…'
+    : 'Синхронизация включена. Код ниже введите на остальных устройствах.');
+}
+function syncDisable() {
+  if (!confirm('Отключить синхронизацию на этом устройстве?\n\nДанные останутся здесь и в облаке; другие устройства продолжат синхронизироваться.')) return;
+  SYNC_SET = { on: false, wipe: 0 };
+  saveSyncSet();
+  stopSync();
+  renderDataTab();
+  toast('Синхронизация отключена');
+}
+function syncTimers(ms) {
+  clearInterval(SYNC_TIMER);
+  SYNC_TIMER = setInterval(pollCycle, ms);
+}
+function startSync() {
+  if (!SYNC_SET.on) return;
+  syncTimers(POLL_MS);
+  setPill('busy');
+  pollCycle();
+}
+function stopSync() {
+  clearInterval(SYNC_TIMER);
+  SYNC_TIMER = null;
+  clearTimeout(PUSH_TIMER);
+  setPill('off');
+}
+
+/* ---------- индикатор в шапке и панель ---------- */
+function setPill(mode) {
+  var p = document.getElementById('syncpill');
+  if (!p) return;
+  if (!SYNC_SET.on) { p.hidden = true; return; }
+  p.hidden = false;
+  p.className = 'syncpill' + (mode === 'err' ? ' err' : mode === 'busy' ? ' busy' : '');
+  var txt = mode === 'err' ? 'нет связи' : mode === 'busy' ? 'синхр…' : 'актуально';
+  p.innerHTML = (mode === 'err' ? I('cloudoff', 14) : mode === 'busy' ? I('synci', 14) : I('cloud', 14)) + '<span>' + txt + '</span>';
+}
+function syncPanelHtml() {
+  if (!SYNC_SET.on) {
+    return '<p class="note">Включите — и телефон, компьютер и планшет будут показывать одни и те же данные: добавили объект с телефона — через несколько секунд он появится и на компьютере. Данные передаются в облачное хранилище textdb.dev, доступ к ним — по коду, как по паролю.</p>' +
+      '<button class="btn btn-pri" style="width:100%;margin-bottom:8px" id="s-on">Включить синхронизацию</button>' +
+      '<button class="btn btn-ghost btn-sm" style="width:100%" id="s-join">У меня уже есть код — подключиться</button>';
+  }
+  var last = SYNC_SET.lastOk ? new Date(SYNC_SET.lastOk).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—';
+  var code = SYNC_SET.code.slice(0, 4) + ' ' + SYNC_SET.code.slice(4);
+  var statHtml = SYNC_ERR
+    ? '<div class="statline err"><span class="dot"></span>нет связи с облаком — повторю сам</div>'
+    : '<div class="statline"><span class="dot"></span>синхронизировано' + (SYNC_SET.lastOk ? ', обновлено в ' + last : '') + '</div>';
+  return '<p class="note">Введите этот код на остальных устройствах в этом же окне — и данные объединятся автоматически.</p>' +
+    '<div class="sync-code"><b>' + esc(code) + '</b>' +
+    '<button class="iconbtn" id="s-copy" title="Скопировать код" aria-label="Скопировать код">' + I('copy', 18) + '</button></div>' +
+    statHtml +
+    '<button class="btn btn-ghost btn-sm" style="width:100%;margin-bottom:8px" id="s-now">Синхронизировать сейчас</button>' +
+    '<button class="btn btn-danger btn-sm" style="width:100%" id="s-off">Отключить на этом устройстве</button>' +
+    '<p class="note" style="margin:10px 0 0">Код — это пароль от ваших данных, не публикуйте его. Изменения расходятся между устройствами за несколько секунд при открытом сайте; после открытия страницы данные подтягиваются сразу.</p>';
 }
 
 /* ---------- инициализация ---------- */
@@ -1653,8 +2206,29 @@ function init() {
     if (e.target.files && e.target.files[0]) importJSON(e.target.files[0]);
     e.target.value = '';
   });
+  /* синхронизация: запуск и индикатор в шапке */
+  setPill(SYNC_SET.on ? 'ok' : 'off');
+  if (SYNC_SET.on) startSync();
+  document.getElementById('syncpill').addEventListener('click', function () {
+    switchTab('data');
+    setTimeout(function () {
+      var p = document.getElementById('syncpanel');
+      if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!SYNC_SET.on) return;
+    if (document.hidden) syncTimers(POLL_HIDDEN_MS);
+    else { syncTimers(POLL_MS); pollCycle(); }
+  });
+  window.addEventListener('online', function () { if (SYNC_SET.on) pollCycle(); });
   window.addEventListener('storage', function (e) {
     if (e.key === LS_KEY) { state = loadState() || state; renderTabbar(); if (ui.tab !== 'data') renderTableTab(ui.tab); }
+    if (e.key === SYNC_KEY) {
+      SYNC_SET = loadSyncSet();
+      if (SYNC_SET.on) startSync(); else stopSync();
+      if (ui.tab === 'data') renderDataTab();
+    }
   });
 }
 document.addEventListener('DOMContentLoaded', init);
